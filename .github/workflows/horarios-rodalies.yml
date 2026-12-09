@@ -22,26 +22,31 @@ jobs:
           python-version: '3.12'
       # Cada uno por su lado: si una fuente falla, las demás se guardan igual.
       - name: Genera datos/rodalies.json
+        id: rodalies
         continue-on-error: true
         env:
           SALIDA: datos/rodalies.json
         run: python3 scripts/genera-rodalies.py
       - name: Genera datos/bus-amb.json
+        id: busamb
         continue-on-error: true
         env:
           SALIDA: datos/bus-amb.json
         run: python3 scripts/genera-bus-amb.py
       - name: Genera datos/fgc.json
+        id: fgc
         continue-on-error: true
         env:
           SALIDA: datos/fgc.json
         run: python3 scripts/genera-fgc.py
       - name: Genera datos/bus-expres.json
+        id: busexpres
         continue-on-error: true
         env:
           SALIDA: datos/bus-expres.json
         run: python3 scripts/genera-bus-expres.py
       - name: Genera datos/tmb.json
+        id: tmb
         continue-on-error: true
         env:
           SALIDA: datos/tmb.json
@@ -55,3 +60,17 @@ jobs:
           git add datos/*.json
           git diff --cached --quiet || git commit -m "Horarios de transporte, $(date -u +%F)"
           git push
+      # Y si alguna ha fallado, la tarea entera sale en rojo (y GitHub avisa por
+      # correo): con `continue-on-error` salía en verde aunque no se renovara
+      # nada, y el bus del AMB estuvo así del 7/12/2026 (su zip, con 401) hasta
+      # que lo vio el vigilante de transportes.
+      - name: Avisa si alguna ha fallado
+        if: always()
+        run: |
+          fallan=""
+          [ "${{ steps.rodalies.outcome }}" = failure ] && fallan="$fallan rodalies"
+          [ "${{ steps.busamb.outcome }}" = failure ] && fallan="$fallan bus-amb"
+          [ "${{ steps.fgc.outcome }}" = failure ] && fallan="$fallan fgc"
+          [ "${{ steps.busexpres.outcome }}" = failure ] && fallan="$fallan bus-expres"
+          [ "${{ steps.tmb.outcome }}" = failure ] && fallan="$fallan tmb"
+          if [ -n "$fallan" ]; then echo "::error::No se han renovado:$fallan"; exit 1; fi

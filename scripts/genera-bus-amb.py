@@ -3,7 +3,8 @@
 Los autobuses del AMB que llegan a las estaciones de Rodalies de la zona, para
 la pestaña Trenes (ir a la estación en bus): `public/datos/bus-amb.json`.
 
-Sale del GTFS abierto del AMB (https://www.ambmobilitat.cat/OpenData/google_transit.zip),
+Sale del GTFS abierto del AMB (https://www.ambmobilitat.cat/OpenData/google_transit.zip)
+o, si no contesta, de la parte del AMB del GTFS conjunto de la ATM (ver `ATM`),
 pero solo lo que hace falta: las líneas que paran a menos de 200 m de alguna de
 las estaciones de `ESTACIONES` y las de `LINEAS_SIEMPRE`, sus paradas, y las
 salidas de las próximas tres semanas. La red entera son ~900.000 pasos; esto, unos cientos de KB.
@@ -23,6 +24,21 @@ LINEAS_SIEMPRE = {'L97'}
 DIAS = 21
 SALIDA = os.environ.get('SALIDA', 'public/datos/bus-amb.json')
 
+AMB = 'https://www.ambmobilitat.cat/OpenData/google_transit.zip'
+# EL PLAN B (9/12/2026): desde el 7/12 el AMB contesta 401 a su zip (sin pedir
+# credenciales ni avisar en su catálogo, que lo sigue dando como libre). El
+# GTFS conjunto de la ATM («Autobusos i trens de Catalunya», datos abiertos de
+# libre uso citando la fuente) lleva las mismas líneas del AMB, con los mismos
+# códigos precedidos de «AMB_». Se baja de la copia de Mobility Database
+# (mdb-2826), que lo renueva a diario. Pesa ~95 MB (la red entera de Cataluña).
+ATM = 'https://files.mobilitydatabase.org/mdb-2826/latest.zip'
+PREFIJO = 'AMB_'
+# Las columnas con un código que en la ATM lleva el prefijo.
+CODIGOS = ('agency_id', 'route_id', 'trip_id', 'stop_id', 'service_id', 'shape_id', 'parent_station')
+# Y de cada fichero, la columna que dice si la fila es del AMB.
+DE_QUIEN = {'routes.txt': 'route_id', 'trips.txt': 'trip_id', 'stop_times.txt': 'trip_id', 'stops.txt': 'stop_id',
+            'calendar.txt': 'service_id', 'calendar_dates.txt': 'service_id'}
+
 
 def dist(a, b, c, d):
     r = math.pi / 180
@@ -39,12 +55,43 @@ def segundos(h):
     return p[0] * 3600 + p[1] * 60 + (p[2] if len(p) > 2 else 0)
 
 
+def solo_amb(atm):
+    """Del GTFS de la ATM, un zip con lo del AMB y sus códigos sin el prefijo: como el del AMB."""
+    salida = io.BytesIO()
+    with zipfile.ZipFile(salida, 'w', zipfile.ZIP_DEFLATED) as z:
+        for nombre, columna in DE_QUIEN.items():
+            filas = lee(atm, nombre)
+            texto = io.StringIO()
+            w = csv.DictWriter(texto, fieldnames=filas.fieldnames, lineterminator='\n')
+            w.writeheader()
+            for r in filas:
+                if not r[columna].startswith(PREFIJO):
+                    continue
+                for c in CODIGOS:
+                    if r.get(c, '').startswith(PREFIJO):
+                        r[c] = r[c][len(PREFIJO):]
+                w.writerow(r)
+            z.writestr(nombre, texto.getvalue())
+    return zipfile.ZipFile(salida)
+
+
+def descarga():
+    """El zip del AMB o, si no contesta, lo del AMB del de la ATM (ver `ATM`)."""
+    try:
+        return zipfile.ZipFile(io.BytesIO(urllib.request.urlopen(AMB, timeout=120).read()))
+    except Exception as e:  # noqa: BLE001
+        print(f'El GTFS del AMB no contesta ({e}): se usa el de la ATM.', file=sys.stderr)
+    return solo_amb(zipfile.ZipFile(io.BytesIO(urllib.request.urlopen(ATM, timeout=300).read())))
+
+
 def main():
     if len(sys.argv) > 1:
         z = zipfile.ZipFile(sys.argv[1])
+        # Uno de la ATM (sus códigos llevan el prefijo): solo lo del AMB.
+        if any(r['route_id'].startswith(PREFIJO) for r in lee(z, 'routes.txt')):
+            z = solo_amb(z)
     else:
-        datos = urllib.request.urlopen('https://www.ambmobilitat.cat/OpenData/google_transit.zip', timeout=120).read()
-        z = zipfile.ZipFile(io.BytesIO(datos))
+        z = descarga()
 
     paradas = {r['stop_id']: r for r in lee(z, 'stops.txt')}
     lineas = {r['route_id']: r for r in lee(z, 'routes.txt')}
